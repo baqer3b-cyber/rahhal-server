@@ -1,67 +1,72 @@
-const express = require("express");
-const cors = require("cors");
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+
+const FlightAggregator = require('./services/flight_aggregator');
+const IttFlightProvider = require('./services/providers/itt_provider');
+const AirLabsFlightProvider = require('./services/providers/airlabs_provider');
+const createFlightsRouter = require('./routes/flights_routes');
 
 const app = express();
+const PORT = Number(process.env.PORT || 3000);
+
 app.use(cors());
 app.use(express.json());
 
-const RESEND_API_KEY =
-  process.env.RESEND_API_KEY || "process.env.RESEND_API_KEY";
-const PORT = process.env.PORT || 3000;
-
-app.get("/", (req, res) => {
-  res.status(200).send("Rahhal OTP Server is running!");
+// فحص جاهزية السيرفر
+app.get('/health', (_req, res) => {
+  res.status(200).json({ ok: true, service: 'rahhal-server' });
 });
 
-app.post("/api/send-otp", async (req, res) => {
-  const { userRegisteredEmail, otpCode } = req.body;
+// مزود الحجز والتذاكر (يُفعَّل تلقائياً عند توفر متغيرات البيئة الخاصة به)
+const ittProvider = new IttFlightProvider({
+  name: 'itt',
+  baseUrl: process.env.ITT_BASE_URL,
+  apiKey: process.env.ITT_API_KEY,
+  secretKey: process.env.ITT_SECRET_KEY,
+  enabled: Boolean(
+    process.env.ITT_BASE_URL && process.env.ITT_API_KEY && process.env.ITT_SECRET_KEY
+  ),
+  priority: 10,
+});
 
-  if (!userRegisteredEmail || !otpCode) {
-    return res
-      .status(400)
-      .json({ error: "userRegisteredEmail و otpCode مطلوبان" });
-  }
+// مزود تتبع الرحلات وحالتها (AirLabs)
+const airLabsProvider = new AirLabsFlightProvider({
+  name: 'airlabs',
+  apiKey: process.env.AIRLABS_API_KEY,
+  enabled: Boolean(process.env.AIRLABS_API_KEY),
+  priority: 50,
+});
 
-  try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: "onboarding@resend.dev",
-        to: ["baqer3b@gmail.com"],
-        subject: "رمز التحقق الخاص بحسابك (OTP)",
-        html: `
-          <div dir="rtl" style="font-family: Tahoma, Arial, sans-serif; padding: 20px; border: 1px solid #e5e7eb; border-radius: 10px; max-width: 500px;">
-            <h2 style="color: #1e3a8a;">مرحباً بك في تطبيق رحّال!</h2>
-            <p>تم طلب تسجيل حساب جديد باستخدام البريد: <b>${userRegisteredEmail}</b></p>
-            <p>رمز التحقق الخاص بك لإتمام التسجيل هو:</p>
-            <div style="background-color: #f3f4f6; padding: 15px; text-align: center; border-radius: 8px; margin: 20px 0;">
-              <span style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #2563eb;">${otpCode}</span>
-            </div>
-            <p style="color: #6b7280; font-size: 13px;">إذا لم تقم بطلب هذا الرمز، يرجى تجاهل هذه الرسالة.</p>
-          </div>
-        `,
-      }),
-    });
+// مجمع الرحلات وحساب هامش الربح الموحد
+const flightAggregator = new FlightAggregator([ittProvider], {
+  mode: process.env.FLIGHT_AGGREGATOR_MODE || 'fallback',
+  defaultMarkupIqd: Number(process.env.FLIGHT_DEFAULT_MARKUP_IQD || 0),
+});
 
-    const data = await response.json();
+// ربط مسارات الطيران
+app.use(
+  '/api/flights',
+  createFlightsRouter(
+    flightAggregator,
+    process.env.AIRLABS_API_KEY ? airLabsProvider : null
+  )
+);
 
-    if (!response.ok) {
-      console.error("❌ خطأ من Resend:", data);
-      return res.status(response.status).json({ ok: false, error: data });
-    }
+// معالجة المسارات غير الموجودة
+app.use((_req, res) => {
+  res.status(404).json({ ok: false, message: 'Route not found' });
+});
 
-    console.log("✅ تم إرسال OTP بنجاح:", data.id);
-    return res.status(200).json({ ok: true, id: data.id });
-  } catch (err) {
-    console.error("⚠️ خطأ في الخادم:", err);
-    return res.status(500).json({ ok: false, error: err.message });
-  }
+// معالجة الأخطاء العامة
+app.use((err, _req, res, _next) => {
+  console.error('Server error:', err);
+  res.status(500).json({
+    ok: false,
+    message: err.message || 'Internal server error',
+  });
 });
 
 app.listen(PORT, () => {
-  console.log(`🚀 خادم OTP يعمل على http://localhost:${PORT}`);
+  console.log(`rahhal-server running on port ${PORT}`);
 });
