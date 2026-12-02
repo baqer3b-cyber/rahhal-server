@@ -24,10 +24,44 @@ const baseProvider = safeRequire('./base_provider');
 const duffelServer = safeRequire('./duffel_server');
 const passportProxy = safeRequire('./passport_proxy.mjs');
 
+function buildAggregator() {
+  if (!flightAggregator) return null;
+
+  if (typeof flightAggregator === 'function') {
+    try {
+      return new flightAggregator({
+        duffelToken: process.env.DUFFEL_ACCESS_TOKEN,
+        ittProvider,
+        airlabsProvider,
+        baseProvider,
+        duffelServer,
+      });
+    } catch (_) {
+      try {
+        return flightAggregator({
+          duffelToken: process.env.DUFFEL_ACCESS_TOKEN,
+          ittProvider,
+          airlabsProvider,
+          baseProvider,
+          duffelServer,
+        });
+      } catch (err) {
+        console.warn(`[Warning] Could not initialize flightAggregator: ${err.message}`);
+        return null;
+      }
+    }
+  }
+
+  return flightAggregator;
+}
+
+const aggregatorInstance = buildAggregator();
+
 app.get('/', (req, res) => {
   res.status(200).json({
     status: 'ok',
     service: 'rahal-server',
+    duffelConfigured: Boolean(process.env.DUFFEL_ACCESS_TOKEN),
     ittConfigured: Boolean(
       process.env.ITT_BASE_URL &&
         process.env.ITT_API_KEY &&
@@ -90,8 +124,12 @@ app.post('/api/itt/flight/search', async (req, res) => {
 });
 
 if (flightsRoutes) {
-  if (typeof flightsRoutes === 'function' && flightsRoutes.length >= 2) {
-    app.use('/api/flights', flightsRoutes);
+  if (typeof flightsRoutes === 'function') {
+    const router =
+      flightsRoutes.length >= 1
+        ? flightsRoutes(aggregatorInstance, airlabsProvider || null)
+        : flightsRoutes;
+    app.use('/api/flights', router);
   } else if (flightsRoutes.router) {
     app.use('/api/flights', flightsRoutes.router);
   }
