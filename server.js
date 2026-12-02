@@ -1,72 +1,114 @@
-require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 
-const FlightAggregator = require('./services/flight_aggregator');
-const IttFlightProvider = require('./services/providers/itt_provider');
-const AirLabsFlightProvider = require('./services/providers/airlabs_provider');
-const createFlightsRouter = require('./routes/flights_routes');
-
 const app = express();
-const PORT = Number(process.env.PORT || 3000);
+const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
 
-// فحص جاهزية السيرفر
-app.get('/health', (_req, res) => {
-  res.status(200).json({ ok: true, service: 'rahhal-server' });
-});
+// تحميل الوحدات الموجودة في الجذر الرئيسي للمستودع بأمان
+function safeRequire(modulePath) {
+  try {
+    return require(modulePath);
+  } catch (err) {
+    console.warn(`[Warning] Could not load ${modulePath}: ${err.message}`);
+    return null;
+  }
+}
 
-// مزود الحجز والتذاكر (يُفعَّل تلقائياً عند توفر متغيرات البيئة الخاصة به)
-const ittProvider = new IttFlightProvider({
-  name: 'itt',
-  baseUrl: process.env.ITT_BASE_URL,
-  apiKey: process.env.ITT_API_KEY,
-  secretKey: process.env.ITT_SECRET_KEY,
-  enabled: Boolean(
-    process.env.ITT_BASE_URL && process.env.ITT_API_KEY && process.env.ITT_SECRET_KEY
-  ),
-  priority: 10,
-});
+const flightAggregator = safeRequire('./flight_aggregator');
+const flightsRoutes = safeRequire('./flights_routes');
+const ittProvider = safeRequire('./itt_provider');
+const airlabsProvider = safeRequire('./airlabs_provider');
+const baseProvider = safeRequire('./base_provider');
+const duffelServer = safeRequire('./duffel_server');
+const passportProxy = safeRequire('./passport_proxy.mjs');
 
-// مزود تتبع الرحلات وحالتها (AirLabs)
-const airLabsProvider = new AirLabsFlightProvider({
-  name: 'airlabs',
-  apiKey: process.env.AIRLABS_API_KEY,
-  enabled: Boolean(process.env.AIRLABS_API_KEY),
-  priority: 50,
-});
-
-// مجمع الرحلات وحساب هامش الربح الموحد
-const flightAggregator = new FlightAggregator([ittProvider], {
-  mode: process.env.FLIGHT_AGGREGATOR_MODE || 'fallback',
-  defaultMarkupIqd: Number(process.env.FLIGHT_DEFAULT_MARKUP_IQD || 0),
-});
-
-// ربط مسارات الطيران
-app.use(
-  '/api/flights',
-  createFlightsRouter(
-    flightAggregator,
-    process.env.AIRLABS_API_KEY ? airLabsProvider : null
-  )
-);
-
-// معالجة المسارات غير الموجودة
-app.use((_req, res) => {
-  res.status(404).json({ ok: false, message: 'Route not found' });
-});
-
-// معالجة الأخطاء العامة
-app.use((err, _req, res, _next) => {
-  console.error('Server error:', err);
-  res.status(500).json({
-    ok: false,
-    message: err.message || 'Internal server error',
+// نقطة فحص جاهزية السيرفر
+app.get('/', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    service: 'rahal-server',
+    ittConfigured: Boolean(
+      process.env.ITT_BASE_URL &&
+        process.env.ITT_API_KEY &&
+        process.env.ITT_SECRET_CODE
+    ),
+    ittBaseUrl: process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com',
+    loadedModules: {
+      flightAggregator: Boolean(flightAggregator),
+      flightsRoutes: Boolean(flightsRoutes),
+      ittProvider: Boolean(ittProvider),
+      airlabsProvider: Boolean(airlabsProvider),
+      baseProvider: Boolean(baseProvider),
+      duffelServer: Boolean(duffelServer),
+      passportProxy: Boolean(passportProxy),
+    },
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`rahhal-server running on port ${PORT}`);
+app.get('/health', (req, res) => {
+  res.status(200).json({ status: 'healthy', timestamp: new Date().toISOString() });
+});
+
+// مسار اختبار مباشر لاستدعاء ITT API عند توفر المفاتيح
+app.post('/api/itt/flight/search', async (req, res) => {
+  const baseUrl =
+    process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com';
+  const apiKey = process.env.ITT_API_KEY;
+  const secretCode = process.env.ITT_SECRET_CODE;
+
+  if (!apiKey || !secretCode) {
+    return res.status(400).json({
+      success: false,
+      message:
+        'Missing ITT_API_KEY or ITT_SECRET_CODE in Render Environment Variables.',
+    });
+  }
+
+  try {
+    const response = await fetch(`${baseUrl}/flight/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: apiKey,
+        secretecode: secretCode,
+      },
+      body: JSON.stringify(req.body || {}),
+    });
+
+    const data = await response.json().catch(() => null);
+    return res.status(response.status).json({
+      success: response.ok,
+      data,
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to connect to ITT API',
+    });
+  }
+});
+
+// ربط مسارات الطيران إذا كانت متوفرة كـ Router أو دالة
+if (flightsRoutes) {
+  if (typeof flightsRoutes === 'function' && flightsRoutes.length >= 2) {
+    app.use('/api/flights', flightsRoutes);
+  } else if (flightsRoutes.router) {
+    app.use('/api/flights', flightsRoutes.router);
+  }
+}
+
+// دعم تشغيل ملفات ESM (.mjs) عبر import ديناميكي إذا لزم الأمر
+(async () => {
+  try {
+    await import('./otp_server.mjs');
+  } catch (err) {
+    console.warn(`[Warning] Optional otp_server.mjs import note: ${err.message}`);
+  }
+})();
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Rahal server is running on port ${PORT}`);
 });
