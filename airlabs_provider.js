@@ -8,13 +8,20 @@ class AirLabsFlightProvider extends BaseFlightProvider {
       priority: options.priority ?? 50,
     });
 
-    this.baseUrl = (options.baseUrl || 'https://airlabs.co/api/v9').replace(/\/+$/, '');
-    this.apiKey = options.apiKey || process.env.AIRLABS_API_KEY || '';
+    this.baseUrl = String(
+      options.baseUrl || process.env.AIRLABS_BASE_URL || 'https://airlabs.co/api/v9'
+    ).replace(/\/+$/, '');
+    this.apiKey = String(options.apiKey || process.env.AIRLABS_API_KEY || '').trim();
     this.timeoutMs = Number(options.timeoutMs || 12000);
   }
 
-  async getFlightStatus({ flightIata }) {
-    if (!this.apiKey || !flightIata) {
+  isConfigured() {
+    return Boolean(this.baseUrl && this.apiKey);
+  }
+
+  async getFlightStatus({ flightIata } = {}) {
+    const cleanIata = String(flightIata || '').trim().toUpperCase();
+    if (!this.apiKey || !cleanIata) {
       throw new Error(`${this.name}: missing apiKey or flightIata`);
     }
 
@@ -24,10 +31,16 @@ class AirLabsFlightProvider extends BaseFlightProvider {
     try {
       const url = new URL(`${this.baseUrl}/flight`);
       url.searchParams.set('api_key', this.apiKey);
-      url.searchParams.set('flight_iata', String(flightIata).toUpperCase());
+      url.searchParams.set('flight_iata', cleanIata);
 
       const response = await fetch(url.toString(), { signal: controller.signal });
-      const data = await response.json();
+      const rawText = await response.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`${this.name}: invalid JSON response (HTTP ${response.status})`);
+      }
 
       if (!response.ok || data.error) {
         throw new Error(data.error?.message || `AirLabs error (${response.status})`);
@@ -38,7 +51,7 @@ class AirLabsFlightProvider extends BaseFlightProvider {
         provider: this.name,
         providerType: this.type,
         bookable: false,
-        flightNumber: r.flight_iata || String(flightIata).toUpperCase(),
+        flightNumber: r.flight_iata || cleanIata,
         airline: {
           iata: r.airline_iata || '',
           name: r.airline_name || '',
@@ -50,6 +63,11 @@ class AirLabsFlightProvider extends BaseFlightProvider {
         status: r.status || 'unknown',
         delayMinutes: Number(r.delayed || 0),
       };
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error(`${this.name}: request timeout after ${this.timeoutMs}ms`);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
