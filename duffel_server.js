@@ -4,6 +4,7 @@ const axios = require('axios');
 const cors = require('cors');
 
 const DUFFEL_BASE_URL = 'https://api.duffel.com';
+const SUPPORTED_CABINS = ['economy', 'business', 'first'];
 
 function getDuffelHeaders() {
   const token = String(process.env.DUFFEL_ACCESS_TOKEN || '').trim();
@@ -15,12 +16,17 @@ function getDuffelHeaders() {
   };
 }
 
-function mapOffer(offer) {
+function mapOffer(offer, fallbackCabin = 'economy') {
   const firstSlice = offer?.slices?.[0] || {};
   const segments = Array.isArray(firstSlice.segments) ? firstSlice.segments : [];
   const firstSegment = segments[0] || {};
   const lastSegment = segments[segments.length - 1] || firstSegment;
   const baseFare = Number(offer?.total_amount || 0);
+  const cabinClass =
+    firstSegment?.cabin_class ||
+    offer?.cabin_class ||
+    fallbackCabin ||
+    'economy';
 
   return {
     id: offer?.id,
@@ -35,6 +41,7 @@ function mapOffer(offer) {
     arrival_time: lastSegment?.arriving_at || null,
     duration: firstSlice?.duration || null,
     stops: Math.max(0, segments.length - 1),
+    cabin_class: cabinClass,
     total_amount: offer?.total_amount,
     currency: offer?.total_currency || 'USD',
     bookable: true,
@@ -43,6 +50,28 @@ function mapOffer(offer) {
       baseFare,
     },
   };
+}
+
+async function fetchOffersForCabin({
+  slices,
+  passengersList,
+  cabinClass,
+  headers,
+}) {
+  const response = await axios.post(
+    `${DUFFEL_BASE_URL}/air/offer_requests`,
+    {
+      data: {
+        slices,
+        passengers: passengersList,
+        cabin_class: cabinClass,
+      },
+    },
+    { headers }
+  );
+
+  const offers = response?.data?.data?.offers || [];
+  return offers.slice(0, 15).map((offer) => mapOffer(offer, cabinClass));
 }
 
 async function searchFlights(query = {}) {
@@ -68,7 +97,17 @@ async function searchFlights(query = {}) {
   const adults = Number(query.adults ?? query.passengers ?? 1) || 1;
   const children = Number(query.children ?? 0) || 0;
   const infants = Number(query.infants ?? 0) || 0;
-  const cabinClass = query.cabinClass || query.cabin_class || query.cabin || 'economy';
+
+  const requestedCabin = String(
+    query.cabinClass || query.cabin_class || query.cabin || 'all'
+  )
+    .trim()
+    .toLowerCase();
+
+  const cabinsToQuery =
+    requestedCabin === 'all' || requestedCabin === ''
+      ? SUPPORTED_CABINS
+      : [requestedCabin];
 
   const passengersList = [
     ...Array.from({ length: adults }, () => ({ type: 'adult' })),
@@ -94,22 +133,43 @@ async function searchFlights(query = {}) {
   }
 
   try {
-    const response = await axios.post(
-      `${DUFFEL_BASE_URL}/air/offer_requests`,
-      {
-        data: {
+    const headers = getDuffelHeaders();
+    const results = await Promise.allSettled(
+      cabinsToQuery.map((cabin) =>
+        fetchOffersForCabin({
           slices,
-          passengers: passengersList,
-          cabin_class: cabinClass,
-        },
-      },
-      { headers: getDuffelHeaders() }
+          passengersList,
+          cabinClass: cabin,
+          headers,
+        })
+      )
     );
 
-    const offers = response?.data?.data?.offers || [];
-    return offers.slice(0, 20).map(mapOffer);
+    const merged = [];
+    const seenOfferIds = new Set();
+    let lastError = null;
+
+    for (const res of results) {
+      if (res.status === 'fulfilled') {
+        for (const item of res.value) {
+          const key = item.offer_id || `${item.airline_name}_${item.cabin_class}_${item.departure_time}_${item.total_amount}`;
+          if (!seenOfferIds.has(key)) {
+            seenOfferIds.add(key);
+            merged.push(item);
+          }
+        }
+      } else {
+        lastError = res.reason;
+      }
+    }
+
+    if (merged.length === 0 && lastError) {
+      throw lastError;
+    }
+
+    return merged.slice(0, 30);
   } catch (error) {
-    const statusCode = error?.response?.status || 502;
+    const statusCode = error?.response?.status || error?.statusCode || 502;
     const duffelMsg =
       error?.response?.data?.errors?.[0]?.message ||
       error?.response?.data?.message ||
@@ -118,7 +178,7 @@ async function searchFlights(query = {}) {
 
     const err = new Error(duffelMsg);
     err.statusCode = statusCode;
-    err.details = error?.response?.data?.errors || null;
+    err.details = error?.response?.data?.errors || error?.details || null;
     throw err;
   }
 }
