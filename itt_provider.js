@@ -8,9 +8,16 @@ class IttFlightProvider extends BaseFlightProvider {
       priority: options.priority ?? 10,
     });
 
-    this.baseUrl = (options.baseUrl || process.env.ITT_BASE_URL || '').replace(/\/+$/, '');
-    this.apiKey = options.apiKey || process.env.ITT_API_KEY || '';
-    this.secretKey = options.secretKey || process.env.ITT_SECRET_KEY || '';
+    this.baseUrl = String(
+      options.baseUrl || process.env.ITT_BASE_URL || ''
+    ).replace(/\/+$/, '');
+    this.apiKey = String(options.apiKey || process.env.ITT_API_KEY || '').trim();
+    this.secretKey = String(
+      options.secretKey ||
+        process.env.ITT_SECRET_KEY ||
+        process.env.ITT_SECRET_CODE ||
+        ''
+    ).trim();
     this.timeoutMs = Number(options.timeoutMs || 15000);
   }
 
@@ -50,7 +57,9 @@ class IttFlightProvider extends BaseFlightProvider {
       try {
         data = rawText ? JSON.parse(rawText) : {};
       } catch {
-        throw new Error(`${this.name}: invalid JSON response (HTTP ${response.status})`);
+        throw new Error(
+          `${this.name}: invalid JSON response (HTTP ${response.status})`
+        );
       }
 
       const statusFlag = String(data.status || data.result || '').toLowerCase();
@@ -64,8 +73,10 @@ class IttFlightProvider extends BaseFlightProvider {
 
       return data;
     } catch (err) {
-      if (err.name === 'AbortError') {
-        throw new Error(`${this.name}: request timeout after ${this.timeoutMs}ms`);
+      if (err?.name === 'AbortError') {
+        throw new Error(
+          `${this.name}: request timeout after ${this.timeoutMs}ms`
+        );
       }
       throw err;
     } finally {
@@ -73,7 +84,7 @@ class IttFlightProvider extends BaseFlightProvider {
     }
   }
 
-  normalizeFlight(raw, query = {}) {
+  normalizeFlight(raw = {}, query = {}) {
     const leg = Array.isArray(raw.legs) && raw.legs[0] ? raw.legs[0] : raw;
     const fare = raw.fare || raw.pricing || {};
 
@@ -86,12 +97,20 @@ class IttFlightProvider extends BaseFlightProvider {
       ),
       bookable: true,
       airline: {
-        iata: raw.airlineCode || raw.airline_iata || leg.airlineCode || '',
+        iata: String(
+          raw.airlineCode || raw.airline_iata || leg.airlineCode || ''
+        ).toUpperCase(),
         name: raw.airlineName || raw.airline_name || leg.airlineName || '',
       },
-      flightNumber: String(raw.flightNumber || raw.flight_number || leg.flightNumber || ''),
-      origin: String(raw.origin || leg.origin || query.origin || '').toUpperCase(),
-      destination: String(raw.destination || leg.destination || query.destination || '').toUpperCase(),
+      flightNumber: String(
+        raw.flightNumber || raw.flight_number || leg.flightNumber || ''
+      ),
+      origin: String(
+        raw.origin || leg.origin || query.origin || ''
+      ).toUpperCase(),
+      destination: String(
+        raw.destination || leg.destination || query.destination || ''
+      ).toUpperCase(),
       departureAt: raw.departureAt || raw.departure_time || leg.departureAt || '',
       arrivalAt: raw.arrivalAt || raw.arrival_time || leg.arrivalAt || '',
       cabinClass: raw.cabinClass || query.cabinClass || 'economy',
@@ -107,16 +126,18 @@ class IttFlightProvider extends BaseFlightProvider {
     };
   }
 
-  async searchFlights(query) {
+  async searchFlights(rawQuery = {}) {
+    const query = this.normalizeQuery(rawQuery);
+
     const payload = {
-      origin: String(query.origin || '').toUpperCase(),
-      destination: String(query.destination || '').toUpperCase(),
+      origin: query.origin,
+      destination: query.destination,
       departureDate: query.departureDate,
-      returnDate: query.returnDate || null,
-      adults: Number(query.adults || 1),
-      children: Number(query.children || 0),
-      infants: Number(query.infants || 0),
-      cabinClass: query.cabinClass || 'economy',
+      returnDate: query.returnDate,
+      adults: query.adults,
+      children: query.children,
+      infants: query.infants,
+      cabinClass: query.cabinClass,
     };
 
     const data = await this.postJson('/flight/search', payload);
