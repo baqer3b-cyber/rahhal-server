@@ -1,16 +1,24 @@
 class FlightAggregator {
   constructor(providers = [], options = {}) {
-    this.providers = providers
-      .filter((p) => p && p.enabled)
-      .sort((a, b) => a.priority - b.priority);
+    const list = Array.isArray(providers)
+      ? providers
+      : Array.isArray(providers?.providers)
+        ? providers.providers
+        : [];
+
+    this.providers = list
+      .filter((p) => p && p.enabled !== false && typeof p.searchFlights === 'function')
+      .sort((a, b) => Number(a.priority ?? 99) - Number(b.priority ?? 99));
+
     this.mode = options.mode || 'fallback'; // 'fallback' | 'merge'
     this.defaultMarkupIqd = Number(options.defaultMarkupIqd || 0);
   }
 
   applyPricing(offer) {
-    if (!offer.bookable || !offer.pricing) {
+    if (!offer || !offer.bookable || !offer.pricing) {
       return offer;
     }
+
     const baseFare = Number(offer.pricing.baseFare || 0);
     const markup =
       offer.pricing.markup !== undefined
@@ -33,14 +41,28 @@ class FlightAggregator {
     const errors = [];
     const results = [];
 
+    if (this.providers.length === 0) {
+      return {
+        ok: false,
+        providerUsed: null,
+        flights: [],
+        errors: [
+          {
+            provider: 'aggregator',
+            message: 'No enabled flight providers configured with searchFlights()',
+          },
+        ],
+      };
+    }
+
     for (const provider of this.providers) {
       try {
         const items = await provider.searchFlights(query);
         const normalized = (Array.isArray(items) ? items : []).map((item) =>
           this.applyPricing({
             ...item,
-            provider: provider.name,
-            providerType: provider.type,
+            provider: item?.provider || provider.name || 'unknown',
+            providerType: item?.providerType || provider.type || 'flights',
           })
         );
 
@@ -48,7 +70,7 @@ class FlightAggregator {
           if (normalized.length > 0) {
             return {
               ok: true,
-              providerUsed: provider.name,
+              providerUsed: provider.name || 'provider',
               flights: normalized,
               errors,
             };
@@ -58,8 +80,9 @@ class FlightAggregator {
         }
       } catch (err) {
         errors.push({
-          provider: provider.name,
-          message: err.message || 'Provider error',
+          provider: provider.name || 'provider',
+          message: err?.message || 'Provider error',
+          statusCode: err?.statusCode || err?.status || null,
         });
       }
     }
@@ -70,6 +93,7 @@ class FlightAggregator {
           (a.pricing?.totalPrice ?? Number.MAX_SAFE_INTEGER) -
           (b.pricing?.totalPrice ?? Number.MAX_SAFE_INTEGER)
       );
+
       return {
         ok: results.length > 0 || errors.length === 0,
         providerUsed: 'merged',
