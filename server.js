@@ -7,7 +7,6 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-// تحميل الوحدات الموجودة في الجذر الرئيسي للمستودع بأمان
 function safeRequire(modulePath) {
   try {
     return require(modulePath);
@@ -25,7 +24,6 @@ const baseProvider = safeRequire('./base_provider');
 const duffelServer = safeRequire('./duffel_server');
 const passportProxy = safeRequire('./passport_proxy.mjs');
 
-// نقطة فحص جاهزية السيرفر
 app.get('/', (req, res) => {
   res.status(200).json({
     status: 'ok',
@@ -35,7 +33,8 @@ app.get('/', (req, res) => {
         process.env.ITT_API_KEY &&
         process.env.ITT_SECRET_CODE
     ),
-    ittBaseUrl: process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com',
+    ittBaseUrl:
+      process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com',
     loadedModules: {
       flightAggregator: Boolean(flightAggregator),
       flightsRoutes: Boolean(flightsRoutes),
@@ -52,7 +51,6 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'healthy', timestamp: new Date().toISOString() });
 });
 
-// مسار اختبار مباشر لاستدعاء ITT API عند توفر المفاتيح
 app.post('/api/itt/flight/search', async (req, res) => {
   const baseUrl =
     process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com';
@@ -91,7 +89,6 @@ app.post('/api/itt/flight/search', async (req, res) => {
   }
 });
 
-// ربط مسارات الطيران إذا كانت متوفرة كـ Router أو دالة
 if (flightsRoutes) {
   if (typeof flightsRoutes === 'function' && flightsRoutes.length >= 2) {
     app.use('/api/flights', flightsRoutes);
@@ -99,15 +96,6 @@ if (flightsRoutes) {
     app.use('/api/flights', flightsRoutes.router);
   }
 }
-
-// دعم تشغيل ملفات ESM (.mjs) عبر import ديناميكي إذا لزم الأمر
-(async () => {
-  try {
-    await import('./otp_server.mjs');
-  } catch (err) {
-    console.warn(`[Warning] Optional otp_server.mjs import note: ${err.message}`);
-  }
-})();
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Rahal server is running on port ${PORT}`);
