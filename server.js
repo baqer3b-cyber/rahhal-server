@@ -16,46 +16,55 @@ function safeRequire(modulePath) {
   }
 }
 
-const flightAggregator = safeRequire('./flight_aggregator');
-const flightsRoutes = safeRequire('./flights_routes');
-const ittProvider = safeRequire('./itt_provider');
-const airlabsProvider = safeRequire('./airlabs_provider');
-const baseProvider = safeRequire('./base_provider');
-const duffelServer = safeRequire('./duffel_server');
+const FlightAggregator = safeRequire('./flight_aggregator');
+const createFlightsRouter = safeRequire('./flights_routes');
+const IttFlightProvider = safeRequire('./itt_provider');
+const AirLabsFlightProvider = safeRequire('./airlabs_provider');
+const duffelMod = safeRequire('./duffel_server');
 const passportProxy = safeRequire('./passport_proxy.mjs');
 
-function buildAggregator() {
-  if (!flightAggregator) return null;
+function buildProviders() {
+  const providers = [];
 
-  if (typeof flightAggregator === 'function') {
-    try {
-      return new flightAggregator({
-        duffelToken: process.env.DUFFEL_ACCESS_TOKEN,
-        ittProvider,
-        airlabsProvider,
-        baseProvider,
-        duffelServer,
-      });
-    } catch (_) {
-      try {
-        return flightAggregator({
-          duffelToken: process.env.DUFFEL_ACCESS_TOKEN,
-          ittProvider,
-          airlabsProvider,
-          baseProvider,
-          duffelServer,
-        });
-      } catch (err) {
-        console.warn(`[Warning] Could not initialize flightAggregator: ${err.message}`);
-        return null;
-      }
+  const duffelSearchFn =
+    typeof duffelMod?.searchFlights === 'function'
+      ? duffelMod.searchFlights
+      : typeof duffelMod?.duffelProvider?.searchFlights === 'function'
+      ? duffelMod.duffelProvider.searchFlights
+      : typeof duffelMod?.searchFlights === 'function'
+      ? duffelMod.searchFlights
+      : null;
+
+  if (duffelSearchFn) {
+    providers.push({
+      name: 'duffel',
+      type: 'flights',
+      enabled: Boolean(process.env.DUFFEL_ACCESS_TOKEN),
+      priority: 1,
+      searchFlights: duffelSearchFn,
+    });
+  }
+
+  if (typeof IttFlightProvider === 'function') {
+    const itt = new IttFlightProvider({ priority: 10 });
+    if (itt.isConfigured()) {
+      providers.push(itt);
     }
   }
 
-  return flightAggregator;
+  return providers;
 }
 
-const aggregatorInstance = buildAggregator();
+const providersList = buildProviders();
+const aggregatorInstance =
+  typeof FlightAggregator === 'function'
+    ? new FlightAggregator(providersList, { mode: 'fallback' })
+    : null;
+
+const trackerInstance =
+  typeof AirLabsFlightProvider === 'function'
+    ? new AirLabsFlightProvider({ priority: 50 })
+    : null;
 
 app.get('/', (req, res) => {
   res.status(200).json({
@@ -65,31 +74,34 @@ app.get('/', (req, res) => {
     ittConfigured: Boolean(
       process.env.ITT_BASE_URL &&
         process.env.ITT_API_KEY &&
-        process.env.ITT_SECRET_CODE
+        (process.env.ITT_SECRET_KEY || process.env.ITT_SECRET_CODE)
     ),
+    airlabsConfigured: Boolean(process.env.AIRLABS_API_KEY),
+    activeSearchProviders: providersList.map((p) => p.name),
     ittBaseUrl:
       process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com',
     loadedModules: {
-      flightAggregator: Boolean(flightAggregator),
-      flightsRoutes: Boolean(flightsRoutes),
-      ittProvider: Boolean(ittProvider),
-      airlabsProvider: Boolean(airlabsProvider),
-      baseProvider: Boolean(baseProvider),
-      duffelServer: Boolean(duffelServer),
+      FlightAggregator: Boolean(FlightAggregator),
+      createFlightsRouter: Boolean(createFlightsRouter),
+      IttFlightProvider: Boolean(IttFlightProvider),
+      AirLabsFlightProvider: Boolean(AirLabsFlightProvider),
+      duffelMod: Boolean(duffelMod),
       passportProxy: Boolean(passportProxy),
     },
   });
 });
 
 app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'healthy', timestamp: new Date().toISOString() });
+  res
+    .status(200)
+    .json({ status: 'healthy', timestamp: new Date().toISOString() });
 });
 
 app.post('/api/itt/flight/search', async (req, res) => {
   const baseUrl =
     process.env.ITT_BASE_URL || 'https://serviceapi.b2b.innovatedemo.com';
   const apiKey = process.env.ITT_API_KEY;
-  const secretCode = process.env.ITT_SECRET_CODE;
+  const secretCode = process.env.ITT_SECRET_CODE || process.env.ITT_SECRET_KEY;
 
   if (!apiKey || !secretCode) {
     return res.status(400).json({
@@ -123,16 +135,8 @@ app.post('/api/itt/flight/search', async (req, res) => {
   }
 });
 
-if (flightsRoutes) {
-  if (typeof flightsRoutes === 'function') {
-    const router =
-      flightsRoutes.length >= 1
-        ? flightsRoutes(aggregatorInstance, airlabsProvider || null)
-        : flightsRoutes;
-    app.use('/api/flights', router);
-  } else if (flightsRoutes.router) {
-    app.use('/api/flights', flightsRoutes.router);
-  }
+if (typeof createFlightsRouter === 'function') {
+  app.use('/api/flights', createFlightsRouter(aggregatorInstance, trackerInstance));
 }
 
 app.listen(PORT, '0.0.0.0', () => {
