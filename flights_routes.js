@@ -1,46 +1,74 @@
 const express = require('express');
 
+function normalizeSearchPayload(body = {}) {
+  const firstSlice = Array.isArray(body.slices) && body.slices.length > 0
+    ? body.slices[0]
+    : null;
+
+  const origin = String(body.origin || firstSlice?.origin || '').trim().toUpperCase();
+  const destination = String(body.destination || firstSlice?.destination || '').trim().toUpperCase();
+  const departureDate = String(
+    body.departureDate ||
+      body.departure_date ||
+      firstSlice?.departureDate ||
+      firstSlice?.departure_date ||
+      ''
+  ).trim();
+
+  const returnDate = body.returnDate || body.return_date || null;
+
+  let adults = Number(body.adults ?? 1);
+  let children = Number(body.children ?? 0);
+  let infants = Number(body.infants ?? 0);
+
+  if (Array.isArray(body.passengers) && body.passengers.length > 0) {
+    adults = body.passengers.filter((p) => p?.type === 'adult').length || 1;
+    children = body.passengers.filter((p) => p?.type === 'child').length || 0;
+    infants = body.passengers.filter((p) => p?.type === 'infant_without_seat' || p?.type === 'infant').length || 0;
+  }
+
+  return {
+    origin,
+    destination,
+    departureDate,
+    returnDate,
+    adults: Number.isFinite(adults) && adults > 0 ? adults : 1,
+    children: Number.isFinite(children) && children >= 0 ? children : 0,
+    infants: Number.isFinite(infants) && infants >= 0 ? infants : 0,
+    cabinClass: body.cabinClass || body.cabin_class || 'economy',
+    currency: body.currency || 'IQD',
+  };
+}
+
 function createFlightsRouter(aggregator, trackerProvider = null) {
   const router = express.Router();
 
   router.post('/search', async (req, res) => {
     try {
-      const {
-        origin,
-        destination,
-        departureDate,
-        returnDate,
-        adults = 1,
-        children = 0,
-        infants = 0,
-        cabinClass = 'economy',
-        currency = 'IQD',
-      } = req.body || {};
+      const payload = normalizeSearchPayload(req.body || {});
 
-      if (!origin || !destination || !departureDate) {
+      if (!payload.origin || !payload.destination || !payload.departureDate) {
         return res.status(400).json({
           ok: false,
           message: 'origin, destination, and departureDate are required',
         });
       }
 
-      const result = await aggregator.search({
-        origin,
-        destination,
-        departureDate,
-        returnDate,
-        adults,
-        children,
-        infants,
-        cabinClass,
-        currency,
-      });
+      if (!aggregator || typeof aggregator.search !== 'function') {
+        return res.status(500).json({
+          ok: false,
+          message: 'Flight aggregator is not configured properly',
+        });
+      }
 
-      return res.status(result.ok ? 200 : 502).json(result);
+      const result = await aggregator.search(payload);
+      const statusCode = result?.ok ? 200 : Number(result?.statusCode) || 502;
+      return res.status(statusCode).json(result);
     } catch (err) {
-      return res.status(500).json({
+      const statusCode = Number(err?.statusCode || err?.status) || 500;
+      return res.status(statusCode).json({
         ok: false,
-        message: err.message || 'Internal flight search error',
+        message: err?.message || 'Internal flight search error',
       });
     }
   });
@@ -55,7 +83,7 @@ function createFlightsRouter(aggregator, trackerProvider = null) {
         });
       }
 
-      if (!trackerProvider) {
+      if (!trackerProvider || typeof trackerProvider.getFlightStatus !== 'function') {
         return res.status(503).json({
           ok: false,
           message: 'Flight tracker provider is not configured',
@@ -68,9 +96,10 @@ function createFlightsRouter(aggregator, trackerProvider = null) {
         flight: statusData,
       });
     } catch (err) {
-      return res.status(502).json({
+      const statusCode = Number(err?.statusCode || err?.status) || 502;
+      return res.status(statusCode).json({
         ok: false,
-        message: err.message || 'Failed to fetch flight status',
+        message: err?.message || 'Failed to fetch flight status',
       });
     }
   });
